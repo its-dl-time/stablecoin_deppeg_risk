@@ -36,11 +36,7 @@ Y_COL = "depeg_static"
 # - dummy: Loại stablecoin (0=fiat, 1=crypto)
 # =============================================================
 
-X_BASELINE = [
-    'dev_abs',         # Độ lệch khỏi peg
-    'sigma_dev_30d',   # Biến động
-    'dummy',           # Loại stablecoin
-]
+X_BASELINE = ['dev_abs_lag1', 'sigma_dev_30d_lag1', 'dummy']
 
 # =============================================================
 # MODEL 2: WITH INTERACTIONS
@@ -86,7 +82,7 @@ X_EXTENDED = X_INTERACTION + [
 
 X_DYNAMIC_FIXED = [
     'illiq',                                    # Thanh khoản (ngoại sinh)
-    'circulating_supply_percent_change_7d',     # Supply shock
+    # 'circulating_supply_percent_change_7d',     # Supply shock
     'BTC_Realized_Daily_Volatility',            # BTC spillover
     'ETH_percent_change_24h',                   # ETH spillover
     'global_mcap_logret',                       # Macro
@@ -108,7 +104,7 @@ X_DYNAMIC_FIXED = [
 X_STATIC_FULL = [
 'dev_abs_c',
 'sigma_dev_30d_c',   # Có thể dùng
-    'illiq',
+    # 'illiq',
     'log_volume',
     'BTC_Realized_Daily_Volatility',
     'ETH_percent_change_24h',
@@ -175,12 +171,12 @@ test = panel[
 # =============================================================
 # CENTERING using TRAIN mean (no leakage)
 # =============================================================
-dev_mean = train['dev_abs'].mean()
-sig_mean = train['sigma_dev_30d'].mean()
+dev_mean = train['dev_abs_lag1'].mean()
+sig_mean = train['sigma_dev_30d_lag1'].mean()
 
 for df in [train, test]:
-    df['dev_abs_c'] = df['dev_abs'] - dev_mean
-    df['sigma_dev_30d_c'] = df['sigma_dev_30d'] - sig_mean
+    df['dev_abs_c'] = df['dev_abs_lag1'] - dev_mean
+    df['sigma_dev_30d_c'] = df['sigma_dev_30d_lag1'] - sig_mean
     df['dev_abs_c_x_dummy'] = df['dev_abs_c'] * df['dummy']
     df['sigma_dev_30d_c_x_dummy'] = df['sigma_dev_30d_c'] * df['dummy']
 
@@ -191,7 +187,152 @@ print(f"✅ Test : {len(test):,} rows  | Depeg rate: {test[Y_COL].mean():.2%}")
 # HELPER FUNCTIONS
 # =============================================================
 
-def run_logit(train_df, test_df, y_col, x_cols, model_name):
+def _safe_pseudo_r2(llf, llnull):
+    # McFadden R2; llnull should be negative in logit
+    if llnull is None or np.isnan(llnull) or llnull >= 0:
+        return np.nan
+    if llf is None or np.isnan(llf):
+        return np.nan
+    return 1 - (llf / llnull)
+
+def _tune_cutoff_f1(y_true, p_hat, grid=None):
+    from sklearn.metrics import f1_score
+    if grid is None:
+        grid = np.linspace(0.001, 0.10, 100)
+    f1s = [f1_score(y_true, (p_hat >= t).astype(int), zero_division=0) for t in grid]
+    best_idx = int(np.argmax(f1s))
+    return float(grid[best_idx]), float(f1s[best_idx])
+    
+def run_logit(train_df, test_df, y_col, x_cols, model_name, cutoff_grid=None):
+    """
+    Logistic regression (statsmodels GLM Binomial) with clustered SE by coin.
+    Also computes VIF, pseudo R² (McFadden), and classification metrics using
+    cutoff tuned on train (max F1 on grid).
+    """
+    print("\n" + "="*60)
+    print(f"MODEL: {model_name}")
+    print("="*60)
+    print(f"Số biến: {len(x_cols)}")
+    print(f"Biến: {x_cols}")
+
+    # -------------------------
+    # 1) Select + dropna
+    # -------------------------
+    model_data_train = train_df[[y_col, 'coin'] + x_cols].dropna()
+    model_data_test  = test_df[[y_col, 'coin'] + x_cols].dropna()
+
+    print(f"   Train: {len(model_data_train)} rows (sau dropna)")
+    print(f"   Test : {len(model_data_test)} rows")
+
+    # Debug A: class balance
+    print("   DEBUG A | y_train counts:", model_data_train[y_col].value_counts(dropna=False).to_dict())
+    print("   DEBUG A | y_test  counts:", model_data_test[y_col].value_counts(dropna=False).to_dict())
+
+    # -------------------------
+    # 2) Build X/y
+    # -------------------------
+    X_train = sm.add_constant(model_data_train[x_cols], has_constant='add')
+    y_train = model_data_train[y_col].astype(int).values
+    groups  = model_data_train['coin'].values
+
+    X_test  = sm.add_constant(model_data_test[x_cols], has_constant='add')
+    y_test  = model_data_test[y_col].astype(int).values
+
+    # -------------------------
+    # 3) VIF
+    # -------------------------
+    vif_data = pd.DataFrame({
+        "variable": X_train.columns,
+        "VIF": [variance_inflation_factor(X_train.values, i) for i in range(X_train.shape[1])]
+    })
+    print("\n📌 VIF CHECK:")
+    print(vif_data.sort_values("VIF", ascending=False).to_string(index=False))
+
+    # -------------------------
+    # 4) Fit model (cluster SE)
+    # -------------------------
+    glm = sm.GLM(y_train, X_train, family=sm.families.Binomial())
+    try:
+        res = glm.fit(cov_type='cluster', cov_kwds={'groups': groups}, maxiter=200)
+        se_type = "cluster"
+    except Exception:
+        res = glm.fit(cov_type='HC1', maxiter=200)
+        se_type = "HC1 (fallback)"
+
+    print("   DEBUG B | llf:", res.llf, "llnull:", res.llnull)
+    print("   DEBUG B | y_train mean:", float(np.mean(y_train)), "unique:", np.unique(y_train).tolist())
+
+    # -------------------------
+    # 5) Coef table
+    # -------------------------
+    sig = np.where(res.pvalues < 0.01, '***',
+          np.where(res.pvalues < 0.05, '**',
+          np.where(res.pvalues < 0.10, '*', 'ns')))
+
+    coef_df = pd.DataFrame({
+        'biến': res.params.index,
+        'hệ_số': res.params.values,
+        'sai_số': res.bse.values,
+        'z_stat': res.tvalues.values,
+        'p_value': res.pvalues.values,
+        'có_ý_nghĩa': sig
+    })
+
+    # -------------------------
+    # 6) Pseudo R²
+    # -------------------------
+    pseudo_r2 = _safe_pseudo_r2(res.llf, res.llnull)
+
+    # -------------------------
+    # 7) Predict + tune cutoff on TRAIN
+    # -------------------------
+    p_train = res.predict(X_train)
+    cutoff, train_f1 = _tune_cutoff_f1(y_train, p_train, grid=cutoff_grid)
+    print(f"   tuned cutoff: {cutoff:.3f} | train_F1={train_f1:.4f}")
+
+    p_test = res.predict(X_test)
+    pred_test = (p_test >= cutoff).astype(int)
+
+    # Debug C: threshold effects
+    print("   DEBUG C | y_test counts:", pd.Series(y_test).value_counts().to_dict())
+    print("   DEBUG C | pred_test counts:", pd.Series(pred_test).value_counts().to_dict())
+    print(f"   DEBUG C | p_test mean={float(np.mean(p_test)):.6f} max={float(np.max(p_test)):.6f} min={float(np.min(p_test)):.6f}")
+    print(f"   DEBUG C | share(pred=1)={float(np.mean(pred_test)):.6f} | y_test mean={float(np.mean(y_test)):.6f}")
+
+    # -------------------------
+    # 8) Metrics
+    # -------------------------
+    from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score
+
+    metrics = {
+        'model_name': model_name,
+        'n_features': len(x_cols),
+        'n_train': len(model_data_train),
+        'n_test': len(model_data_test),
+        'se_type': se_type,
+        'pseudo_r2': pseudo_r2,
+        'cutoff': cutoff,
+        'f1': f1_score(y_test, pred_test, zero_division=0),
+        'precision': precision_score(y_test, pred_test, zero_division=0),
+        'recall': recall_score(y_test, pred_test, zero_division=0),
+        'roc_auc': roc_auc_score(y_test, p_test) if len(np.unique(y_test)) > 1 else np.nan,
+    }
+
+    print(f"\n📊 KẾT QUẢ:")
+    print(f"   SE type: {se_type}")
+    print(f"   Pseudo R²: {pseudo_r2:.4f}")
+    print(f"   Cutoff: {cutoff:.3f}")
+    print(f"   F1-score: {metrics['f1']:.4f}")
+    print(f"   Precision: {metrics['precision']:.4f}")
+    print(f"   Recall: {metrics['recall']:.4f}")
+
+    return {
+        'coef': coef_df,
+        'metrics': metrics,
+        'vif': vif_data,
+        'summary': res.summary().as_text(),
+    }
+    
     """
     Chạy logistic regression với cluster SE
     
@@ -209,7 +350,7 @@ def run_logit(train_df, test_df, y_col, x_cols, model_name):
     # Drop missing
     model_data_train = train_df[[y_col, 'coin'] + x_cols].dropna()
     model_data_test  = test_df[[y_col, 'coin'] + x_cols].dropna()
-    
+ 
     print(f"   Train: {len(model_data_train)} rows (sau dropna)")
     print(f"   Test : {len(model_data_test)} rows")
     
@@ -258,9 +399,32 @@ def run_logit(train_df, test_df, y_col, x_cols, model_name):
     # Predictions on test
     X_test = sm.add_constant(model_data_test[x_cols], has_constant='add')
     y_test = model_data_test[y_col].astype(int)
-    
+
+    from sklearn.metrics import f1_score
+
     p_test = res.predict(X_test)
-    pred_test = (p_test >= 0.5).astype(int)
+    pred_test = (p_test >= cutoff).astype(int)
+
+    print(f"   p_test mean={p_test.mean():.6f} | max={p_test.max():.6f} | min={p_test.min():.6f}")
+    print(f"   share(p_test>={cutoff:.3f})={(p_test>=cutoff).mean():.6f}")
+    # Predictions on test
+    X_test = sm.add_constant(model_data_test[x_cols], has_constant='add')
+    y_test = model_data_test[y_col].astype(int)
+
+    from sklearn.metrics import f1_score
+
+    # tune cutoff on train (then apply to test)
+    p_train = res.predict(X_train)
+    grid = np.linspace(0.001, 0.10, 100)
+    f1s = [f1_score(y_train, (p_train >= t).astype(int), zero_division=0) for t in grid]
+    cutoff = float(grid[int(np.argmax(f1s))])
+    print(f"   tuned cutoff: {cutoff:.3f} | train_F1={max(f1s):.4f}")
+
+    p_test = res.predict(X_test)
+    pred_test = (p_test >= cutoff).astype(int)
+
+    print(f"   p_test mean={p_test.mean():.6f} | max={p_test.max():.6f} | min={p_test.min():.6f}")
+    print(f"   share(p_test>={cutoff:.3f})={(p_test>=cutoff).mean():.6f}")
     
     # Metrics
     from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score
@@ -292,27 +456,23 @@ def run_logit(train_df, test_df, y_col, x_cols, model_name):
     'summary': res.summary().as_text(),
 }
 
-# =============================================================
-# RUN 3 MODELS
-# =============================================================
 
+
+# =============================================================
+# RUN MODELS
+# =============================================================
 results = {}
 
-# Model 1: Baseline
-results['baseline'] = run_logit(train, test, Y_COL, X_BASELINE, "BASELINE")
+MODEL_SPECS = [
+    ("baseline", X_BASELINE, "BASELINE"),
+    ("interaction", X_INTERACTION, "WITH INTERACTIONS"),
+    ("extended", X_EXTENDED, "EXTENDED"),
+    ("dynamic_fixed", X_DYNAMIC_FIXED, "DYNAMIC (Fixed Endogeneity)"),
+    ("static_full", X_STATIC_FULL, "STATIC FULL (Benchmark)"),
+]
 
-# Model 2: With interactions
-results['interaction'] = run_logit(train, test, Y_COL, X_INTERACTION, "WITH INTERACTIONS")
-
-# Model 3: Extended
-results['extended'] = run_logit(train, test, Y_COL, X_EXTENDED, "EXTENDED")
-
-# Model 4: Dynamic (fix nội sinh)
-results['dynamic_fixed'] = run_logit(train, test, Y_COL, X_DYNAMIC_FIXED, "DYNAMIC (Fixed Endogeneity)")
-
-# Model 5: Static Full (Benchmark)
-results['static_full'] = run_logit(train, test, Y_COL, X_STATIC_FULL, "STATIC FULL (Benchmark)")
-
+for key, xcols, name in MODEL_SPECS:
+    results[key] = run_logit(train, test, Y_COL, xcols, name)
 # =============================================================
 # EXPORT TO EXCEL (2 SHEETS ONLY)
 # =============================================================
@@ -377,11 +537,4 @@ comparison = comparison[['model_name', 'n_features', 'pseudo_r2', 'f1', 'precisi
 
 print("\nBẢNG SO SÁNH:")
 print(comparison.to_string(index=False))
-
-print("\n💡 NHẬN XÉT:")
-print("- Model 1-3: Có thể bị nội sinh (nếu dùng dynamic threshold)")
-print("- Model 4 (Dynamic Fixed): Tránh nội sinh nhưng mất info từ price deviation")
-print("- Model 5 (Static Full): Benchmark chuẩn, không nội sinh, dùng đầy đủ biến")
-print("\n→ KHUYẾN NGHỊ: Dùng Model 5 (Static Full) cho main results")
-print("→ Model 4 có thể dùng làm robustness check")
-
+#

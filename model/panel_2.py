@@ -557,3 +557,14 @@ print("\n" + "=" * 60)
 print("✅  FEATURE ENGINEERING COMPLETE")
 print(f"🚀  Next: run model with PANEL_FILE = r\"{OUTPUT_FILE}\"")
 print("=" * 60)
+
+g = panel[panel['coin']=='GHO'].copy()
+
+# ensure datetime
+g['date'] = pd.to_datetime(g['date'], errors='coerce')
+
+g = g.sort_values('date')
+print("GHO n_rows:", len(g), "date min/max:", g['date'].min(), g['date'].max())
+print("GHO missing days (diff distribution):")
+print(g['date'].diff().dt.days.value_counts(dropna=False).head(10))
+#
