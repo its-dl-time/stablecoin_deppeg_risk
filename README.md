@@ -1,267 +1,118 @@
 # Stablecoin Depeg Risk Analysis
 
-```1. Tổng quan dự án
-Mục tiêu
+An academic Python project for studying deviations of USD-pegged stablecoins from their $1 target. The repository contains a processed daily panel, feature-engineering scripts, and binomial logistic-regression specifications for inference and basic out-of-sample evaluation.
 
-Dự án này xây dựng một pipeline dữ liệu và mô hình kinh tế lượng cơ bản để phân tích và dự báo rủi ro de-peg của stablecoin (mất neo quanh 1 USD).
-Dự án inspired từ một paper tổng quan thực nghiệm và xây dựng mô hình dự báo de-peg, nhưng phạm vi hiện tại được tối giản để phục vụ báo cáo học phần Kinh tế lượng.
+The analysis covers **1 January 2024 to 31 December 2025**. It is research code, not a live risk-monitoring or trading system.
 
-Bài toán (Research Question)
+## Contents
 
-Stablecoins có rủi ro de-peg như thế nào trong giai đoạn 01/01/2024–31/12/2025?
+- [Research scope](#research-scope)
+- [Repository layout](#repository-layout)
+- [Getting started](#getting-started)
+- [Methodology](#methodology)
+- [Data sources and reproducibility](#data-sources-and-reproducibility)
+- [Limitations](#limitations)
 
-Những biến nào có liên quan đến xác suất de-peg (inference)?
+## Research scope
 
-Mô hình logistic đơn giản có thể dự báo de-peg ở mức cơ bản hay không?
+The project asks how often the selected stablecoins deviate from their USD peg, which observed variables are associated with depeg events, and how a simple logistic model performs on a later time period.
 
-Đối tượng stablecoin (hiện dùng)
+The panel includes eight coins: Dai, First Digital USD, GHO, Liquity USD, PayPal USD, Tether USDt, USDC, and crvUSD. In the main specification, `depeg_static` is 1 when the absolute deviation of the daily closing price from $1 is **at least $0.01** (±1%) and 0 otherwise. The panel script also creates ±0.5% and ±1.5% static labels. Its dynamic-label code is currently inactive or yields a missing `depeg` column in the output; the regression script uses `depeg_static`.
 
-Danh sách coin đang có trong dataset (8 coins):
+## Repository layout
 
-Dai, First Digital USD, GHO, Liquity USD, PayPal USD, Tether USDt, USDC, crvUSD
-
-Ghi chú: tỷ lệ de-peg theo coin khác nhau; một số coin có de-peg = 0 trong sample.
-
-
-## Project Structure
-
-```
+```text
 .
-├── data/                          # Data files
-│   ├── processed/                 # Cleaned & feature engineered data
-│   │   ├── stablecoin_panel_full_features.csv    (main dataset)
-│   │   └── stablecoin_panel_mvp.csv             (MVP version)
-│   ├── raw/                       # Raw data from CoinMarketCap, CoinGecko, etc.
-│   ├── CoinGecko-GlobalCryptoMktCap-*.csv
-│   ├── crypto_history_yfinance_clean.csv
-│   ├── defillama_total_stablecoin_cap.csv
-│   └── crypto_fear_and_greed_index.csv
-├── model/                         # Regression and prediction models
-│   ├── simple_model.py            # Main logistic regression benchmarks
-│   ├── panel_2.py                 # Panel data models with fixed effects
-│   ├── model.py                   # Additional models
-│   ├── model_2.py                 # Extended specifications
-│   ├── pool_logit_reg.py          # Pooled logit regression
-│   ├── results_*/                 # Output tables and diagnostics
-│   └── *.xlsx                     # Excel outputs
-├── eda/                           # Exploratory data analysis
-│   └── marketcap.py
-├── crawl/                         # Data collection scripts
-│   ├── crawl.py
-│   ├── crawl_market_cap.py
-│   ├── crawl_top5.py
-│   └── lấy dữ liệu stable coin/   # Coin-specific data collection
-├── .gitignore
-├── README.md                      # This file
-└── requirements.txt               # Python dependencies
+├── crawl/                Data-collection and source-preparation scripts
+├── data/                 Committed market, sentiment, and processed panel CSVs
+│   └── processed/
+│       └── stablecoin_panel_full_features.csv
+├── model/
+│   ├── panel_2.py        Feature engineering and panel construction
+│   └── simple_model.py   Logistic specifications and Excel export
+├── requirements.txt      Main Python dependencies
+└── README.md
 ```
-2. Dữ liệu và nguồn dữ liệu
-Nguồn dữ liệu (theo từng loại)
 
-Stablecoin market data: CoinGecko
+The `crawl/lấy dữ liệu stable coin.1/` directory contains historical source CSVs, a master stablecoin CSV, and a separate collection script. The repository does **not** contain the `data/processed/stablecoin_panel_mvp.csv` file referenced by `model/panel_2.py`. Other models and result directories mentioned in earlier documentation are not present on the current `main` branch.
 
-Một phần dữ liệu thị trường bổ sung: Yahoo Finance (yfinance)
+## Getting started
 
-Một phần dữ liệu bổ sung: CoinMarketCap (CMC)
+### Prerequisites
 
-Một phần dữ liệu on-chain / market cap tổng: DefiLlama
+- Python with the packages in [`requirements.txt`](requirements.txt).
+- The committed processed panel if you want to run the regression without rebuilding the data.
+- A local working directory where you can write the Excel results.
 
-Lưu ý: mỗi nhóm biến dùng một nguồn khác nhau; do đó cần đặc biệt chú ý missing và khả năng lệch định nghĩa giữa nguồn.
+From the repository root:
 
-Thời gian nghiên cứu
+```bash
+python -m venv .venv
+# Activate .venv using your shell's usual command.
+python -m pip install -r requirements.txt
+```
 
-01/01/2024 – 31/12/2025
+### Run the models from the committed panel
 
-3. Định nghĩa label de-peg
-Label hiện tại (main)
+1. Open [`model/simple_model.py`](model/simple_model.py).
+2. Change `PANEL_FILE` to the absolute path of `data/processed/stablecoin_panel_full_features.csv` in your clone.
+3. Change `OUT_FILE` to a writable `.xlsx` path, such as `<repository>/model/simple_logit_results.xlsx`.
+4. From the repository root, run:
 
-Static threshold (chưa dùng dynamic threshold):
+```bash
+python model/simple_model.py
+```
 
-depeg_static = 1 nếu stablecoin lệch khỏi 1 USD vượt ngưỡng static (±1% theo thiết kế pipeline hiện tại)
+The script currently contains author-specific Windows paths, so it will not find the committed panel unchanged on another computer. Its Excel output is ignored by Git. A successful run writes three worksheets: `Coefficients`, `Summary`, and `VIF`.
 
-0 nếu không
+### Rebuild the feature panel
 
-Hiện tại dự án chưa mở rộng sang dynamic threshold.
+[`model/panel_2.py`](model/panel_2.py) combines a base stablecoin panel with the committed BTC/ETH, global crypto market-cap, total stablecoin-cap, and Fear & Greed CSVs. Before running it, update `MASTER_FILE`, the four other input paths, and `OUTPUT_FILE` in the script to paths in your clone:
 
-4. Feature set (nhóm biến chính)
+```bash
+python model/panel_2.py
+```
 
-Dự án xây dựng panel feature theo 4 nhóm chính:
+This step requires `data/processed/stablecoin_panel_mvp.csv`, which is **not committed**. The historical CSVs and the separate master file under `crawl/lấy dữ liệu stable coin.1/data/processed/` are present, but the repository does not include a documented, ready-to-run conversion from that master file to the exact `stablecoin_panel_mvp.csv` schema. Use the committed full-feature panel for the reproducible modeling entry point until the missing preprocessing step is supplied.
 
-Stablecoin-level features
+## Methodology
 
-deviation khỏi peg (ví dụ: dev_abs)
+### Feature construction
 
-volatility lịch sử (ví dụ: sigma_dev_30d)
+The panel script derives coin-level price deviation, rolling volatility, volume and supply proxies; adds BTC/ETH market measures; and merges broader market capitalization and sentiment series. It winsorizes selected features and creates one-day lags for several variables. The main label is the contemporaneous ±1% closing-price rule.
 
-liquidity proxies (ví dụ: log_volume, illiq)
+### Models and evaluation
 
-supply shock (ví dụ: circulating_supply_percent_change_7d)
+[`model/simple_model.py`](model/simple_model.py) defines five specifications: baseline, interaction, extended, `dynamic_fixed`, and static full. Despite its name, `dynamic_fixed` is fitted against the **static** ±1% label. The script uses a statsmodels binomial GLM, attempts coin-clustered standard errors, and falls back to HC1 standard errors if that fit fails. It reports coefficients, p-values, McFadden pseudo-R², VIF, precision, recall, F1, and ROC-AUC when the test labels contain both classes.
 
-Spillover từ thị trường crypto lớn
+| Period | Use |
+| --- | --- |
+| 2024-01-01 to 2024-12-31 | Model fitting and selection of the F1 classification cutoff |
+| 2025-01-01 to 2025-12-31 | Out-of-sample classification metrics |
 
-biến động BTC/ETH (ví dụ: BTC_Realized_Daily_Volatility, ETH_percent_change_24h)
+Continuous variables used for the interaction models are centered using **training-period** means. Each specification drops rows with missing values in its selected variables, so model sample sizes may differ. The classification cutoff is chosen on the training set from a grid between 0.001 and 0.10, then applied to the test set.
 
-Macro / Market-wide
+## Data sources and reproducibility
 
-global_mcap_logret
+The committed CSVs and collection scripts cover several sources:
 
-Sentiment
+| Repository path | Role |
+| --- | --- |
+| [`crawl/lấy dữ liệu stable coin.1/data/`](crawl/lấy%20dữ%20liệu%20stable%20coin.1/data/) | Historical stablecoin CSVs and an assembled source table |
+| [`data/crypto_history_yfinance_clean.csv`](data/crypto_history_yfinance_clean.csv) | BTC/ETH market series |
+| [`data/global_crypto_market_cap_daily_2024_2026.csv`](data/global_crypto_market_cap_daily_2024_2026.csv) | Global crypto market capitalization |
+| [`data/defillama_total_stablecoin_cap.csv`](data/defillama_total_stablecoin_cap.csv) | Total stablecoin capitalization |
+| [`data/crypto_fear_and_greed_index.csv`](data/crypto_fear_and_greed_index.csv) | Fear & Greed Index |
+| [`data/processed/stablecoin_panel_full_features.csv`](data/processed/stablecoin_panel_full_features.csv) | Panel consumed by the model script |
 
-fear_greed_index
+The collection scripts refer to external APIs or local source files and some use fixed local paths. Their outputs depend on provider availability and retrieval dates. The committed panel is therefore the clearest starting point for repeating the modeling stage; reconstructing the full data lineage requires the missing base-panel step and path configuration.
 
-5. Mô hình hiện tại
-Model đang dùng
+## Limitations
 
-Logistic regression (statsmodels GLM Binomial)
+- **Class imbalance:** depeg events can be sparse and some coins may have no positive events in a sample period. F1 and threshold-dependent metrics need interpretation alongside class counts.
+- **Incomplete cases:** each model removes rows missing one of its selected variables. Compare effective sample sizes before comparing specifications.
+- **Interpretation:** associations in this observational panel do not establish causal effects. The static label is computed from the closing price, so specifications containing closely related price-deviation variables require special care when interpreted as forecasts.
+- **Unfinished dynamic threshold:** the currently used target is static. The script does not deliver a validated dynamic-threshold evaluation.
+- **Portability:** hard-coded Windows paths and the uncommitted MVP panel prevent an unchanged end-to-end rebuild on a new machine.
 
-Có sử dụng các metric từ sklearn để đánh giá dự báo (F1/precision/recall/ROC-AUC)
-
-Mục tiêu chính (theo yêu cầu học phần)
-
-Inference: xem dấu, độ lớn, ý nghĩa thống kê của hệ số (và độ ổn định qua đặc tả)
-
-Prediction: báo cáo thêm các metric để tham khảo (không phải mục tiêu tối ưu chính)
-
-6. Cấu trúc pipeline và vai trò từng file
-6.1 panel_2.py — Data pipeline (build panel)
-
-Vai trò
-
-Tổng hợp dữ liệu từ nhiều nguồn
-
-Tạo features theo coin-date
-
-Tạo label depeg_static
-
-Xuất file panel đã xử lý
-
-Input
-
-Dữ liệu thô lấy từ các nguồn (CoinGecko / yfinance / CMC / DefiLlama)
-
-Output
-
-stablecoin_panel_full_features.csv (processed panel dataset)
-
-Lưu ý quan trọng
-
-Có thể xuất hiện missing do nguồn dữ liệu khác nhau
-
-Một số biến có NA nhiều → khi modeling sẽ bị dropna làm giảm sample
-
-Dummy/backing_type cần mapping rõ (nếu có unknown)
-
-6.2 simple_model.py — Logistic models + export
-
-Vai trò
-
-Đọc processed panel
-
-Split train/test theo thời gian:
-
-Train: 2024
-
-Test: 2025
-
-Chạy nhiều đặc tả logit (baseline / interaction / extended / dynamic-fixed / full)
-
-Tính VIF cho từng model
-
-Export kết quả ra Excel
-
-Input
-
-stablecoin_panel_full_features.csv
-
-Output
-
-Excel kết quả:
-
-simple_logit_results.xlsx
-
-gồm các sheet chính:
-
-Coefficients: hệ số + SE + z-stat + p-value theo model
-
-Summary: pseudo R² + F1/precision/recall/ROC-AUC theo model
-
-VIF: kiểm tra đa cộng tuyến theo model
-
-7. Cách chạy
-7.1 Nếu đã có sẵn processed dataset
-
-Chạy trực tiếp model:
-
-python simple_model.py
-7.2 Nếu muốn rebuild panel từ đầu
-
-Chạy:
-
-python panel_2.py
-python simple_model.py
-8. Tham số và cấu hình quan trọng
-Trong simple_model.py
-
-PANEL_FILE: đường dẫn tới stablecoin_panel_full_features.csv
-
-OUT_FILE: đường dẫn output Excel
-
-TRAIN_START/TRAIN_END, TEST_START/TEST_END: khoảng train/test
-
-Danh sách biến theo model:
-
-X_BASELINE, X_INTERACTION, X_EXTENDED, X_DYNAMIC_FIXED, X_STATIC_FULL
-
-9. Hạn chế hiện tại
-
-Class imbalance
-
-De-peg là sự kiện hiếm → các metric như F1 có thể “kém” nếu dùng threshold mặc định 0.5
-
-Missing data & dropna
-
-Nguồn dữ liệu khác nhau → nhiều NA
-
-dropna() theo model làm giảm mẫu, có thể làm kết quả không ổn định
-
-Chưa có dynamic threshold
-
-Hiện tại chỉ dùng static; chưa kiểm tra robustness theo dynamic threshold như paper gợi ý
-
-10. Hướng phát triển (Roadmap)
-
-Các hướng mở rộng dự kiến:
-
-Random Forest / XGBoost
-
-triển khai mô hình ML để so sánh performance với logit
-
-Lag structure
-
-tạo biến trễ (t−1, t−7) cho các X để cải thiện inference và giảm contemporaneous bias
-
-Threshold tuning
-
-tuning classification cutoff (theo prevalence hoặc tối ưu F1 trên train)
-
-hoặc test alternative static thresholds (±0.5%, ±1.5%) làm robustness
-
-Dynamic threshold
-
-mở rộng label theo dynamic threshold (volume-adjusted) theo hướng paper gợi ý
-
-## Notes
-
-- **Centering**: Continuous variables centered using train mean (prevents data leakage)
-- **Cluster SE**: Standard errors clustered at coin level to account for within-coin correlation
-- **Missing data**: Rows with missing values dropped before regression
-- **Data sources**: CoinMarketCap, CoinGecko, Binance, Yahoo Finance, LlamaRisk
-
-## Author
-
-Quyền.
-
-## License
-
-Educational use only
-
+This repository is intended for academic analysis and demonstration. Check model assumptions, data provenance, and out-of-sample behavior before applying its outputs to any real financial decision.
